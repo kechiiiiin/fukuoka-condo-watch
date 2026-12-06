@@ -99,7 +99,7 @@ open http://localhost:8787/listings/picks          # 既定は賃貸
 open http://localhost:8787/listings/picks?kind=sale # 売買（中古）
 open http://localhost:8787/listings/shinchiku
 curl -X POST http://127.0.0.1:8790/__day/2      # 翌日: 消える・値下げ・新着（wrangler dev の LISTINGS_TODAY_OVERRIDE も翌日にして起動し直す）
-curl -X POST http://127.0.0.1:8790/__mode/429   # 止まる動作の確認（Mac 側が 72 時間クールダウンになる）
+curl -X POST http://127.0.0.1:8790/__mode/429   # 止まる動作の確認（その種類の Mac 側が 72 時間クールダウンになる）
 open http://localhost:8787/listings
 # Worker cron で取る旧方式（on）を試すなら: --var LISTINGS_ENABLED:on にして
 #   curl "http://localhost:8787/__scheduled?cron=*/15+16-20+*+*+*"
@@ -160,7 +160,7 @@ Cloudflare Workers の送信元が弾かれている様子で、同じ URL（`/m
 - 取り込み口の認証は **Bearer の共有シークレット**（Worker secret `LISTINGS_INGEST_TOKEN`・32 文字以上・定数時間比較・**未設定なら全員 401**）。Access の JWT 検証（`src/access.ts`）とは別経路
   - 取り込み口は Access の保護パス（`/listings*`・`/api/listings*`）の外の `/api/ingest/listings` に置き、Bearer で守る。Mac は **`https://condo.kechiiiiin.com`** に送る（2026-09-22 にドメインを一本化し workers.dev は無効化）
 - クールダウン・最終取得時刻（`listing_crawl_state`）は**取得元ごと**: Worker = `suumo:ms-chuko`、Mac = `suumo:ms-chuko@mac`。
-  送信元 IP が違うので、Worker の IP が受けた 503 のクールダウン（2026-09-23T16:15Z まで）で Mac を止めない。Mac が止められたら Mac 側が 72 時間止まる
+  送信元 IP が違うので、Worker の IP が受けた 503 のクールダウン（2026-09-23T16:15Z まで）で Mac を止めない。Mac が止められたら、その種類の Mac 側が 72 時間止まる（他の種類は止まらない）
 - 多重起動はロックファイル（`~/.local/state/fukuoka-condo-watch/suumo-crawl.lock`・中身は PID）で防ぐ。**中古・新築・賃貸（2 周目も）で同じロック**なので同時に SUUMO を叩かない。
   別の実行が持っていたら、終わるまで最大 6.5 時間待ってから取る（2026-09-22〜。以前はすぐ諦めていた）
 - 1 回の上限: 500 ページ・6 時間（通常は ≒ 231 ページ × 61 秒 ≒ 4 時間）
@@ -208,7 +208,7 @@ Cloudflare Workers の送信元が弾かれている様子で、同じ URL（`/m
 - 掲載終了（完売・掲載終了）は中古と同じ考え方: **全市区町村を取り切った回（complete）で 2 回続けて見えなかったら**付ける（週 1 回なので 2 週）。取りこぼし（見えた件数 < ヒット合計の 85%）の回は付けない
 - 取り込みは中古と同じ `POST /api/ingest/listings` に `kind: "shinchiku"` を付けて送る（`runId` の取得元と kind が食い違う要求は 400）。解析・ブロック判定は同じ `fetchAndClassify`、反映・カーソル・掲載終了は同じ `applyOutcome` / `finalizeRun`
 - 取得元キー: 新築は `suumo:ms-shinchiku@mac`（中古 `suumo:ms-chuko@mac` と別に記録）。ただし送信元は同じ Mac なので、
-  **どちらかのキーがクールダウン中なら両方とも取らない**・**ページ間隔の起点はどちらかで最後に取った時刻**（同じ相手に種類を変えて続けて取りに行かない）
+  **クールダウンは種類ごと（片方が止められてももう片方は取る）**・**ページ間隔の起点はどちらかで最後に取った時刻**（同じ相手に種類を変えて続けて取りに行かない）
 - launchd: `com.kechiiiiin.fukuoka-condo-watch.suumo-shinchiku`・**毎週日曜 09:00**（中古の 04:15〜≒08:15 と重ならない）。中古が長引いていたらロックで待つ
 
 #### 見る画面（`/listings/shinchiku`・`/api/listings/shinchiku`。Access 保護）
@@ -225,7 +225,7 @@ Cloudflare Workers の送信元が弾かれている様子で、同じ URL（`/m
 - **販売戸数・完成時期**: 一覧に無い。取るなら詳細ページ（`nc_<id>/`）を物件ごとに 1 回（今は ≒ 90 回/週 = +90 分）。いまは取らず、画面にも「取っていない」と出している。選択肢: 取らない（現状）／新着の物件だけ詳細を 1 回取る／全件を月 1 回
 - **物件と住戸の掲載の重複**: 同じ建物が「物件」と「住戸」の両方で出る（パークホームズ大濠公園ミッド等）。いまはまとめず、種別バッジで区別して並べるだけ
 - **プレミアムの分母の件数**: 築10年以内に絞ると近郊の市町は 20 件に届かないことが多い（届かなければ出さない）。閾値を下げるかは実データを見てから
-- **クールダウンの共有**: 中古と新築のどちらかが止められたら両方止める（送信元が同じため）。依頼は「取得元キーを別に」だったので、キーは別に記録したうえでこうしている。分けて運用したくなったら `src/listing-crawl.ts` の `ALL_LOCAL_STATE_KEYS` を外す
+- **クールダウンは種類ごと**（2026-12-06 変更）: 賃貸の 503 で中古まで 72 時間止まったため、cooldown_until は自分の取得元キーの行だけで判定する。取得間隔の起点（last_fetch_at）だけは `ALL_LOCAL_STATE_KEYS` 全体の最新を見る
 
 ### 賃貸（/chintai/・毎日・2026-09-26〜。2026-10-05 に週 1 回から毎日へ）
 
@@ -353,7 +353,7 @@ Keisuke の条件は「**住戸がワンフロアであること**（メゾネ�
 - 保存の SQL（`UPSERT_LISTINGS_SQL`・`UPDATE_DETAIL_SQL`）は `src/listing-crawl-core.ts` に置いてある。
   `test/listing-crawl-sql.test.ts` が `migrations/` から組んだ**素の SQLite に対して実際に実行**し、
   「詳細が一覧の値を壊さない／一覧が詳細由来の値を毎週消さない」ことを確かめている
-- 取得元キー: `suumo:chintai@mac` / `suumo:chintai-pets@mac` / `suumo:chintai-maisonette@mac`。送信元は同じ Mac なので、**どれかがクールダウン中なら全部取らない**・**間隔の起点はどれかで最後に取った時刻**
+- 取得元キー: `suumo:chintai@mac` / `suumo:chintai-pets@mac` / `suumo:chintai-maisonette@mac`。送信元は同じ Mac なので、**クールダウンは種類ごと**・**間隔の起点はどれかで最後に取った時刻**
 - launchd（毎日・**この順番でなければならない**）: `….suumo-chintai` **01:00** → `….suumo-chintai-pets` **03:00**
   → `….suumo-chintai-maisonette` **03:45** → `….suumo-chintai-detail` **16:00**。
   中古の 04:15〜≒08:15 とも新築の日曜 09:00 とも重ならない。**6 本とも同じロックファイル**

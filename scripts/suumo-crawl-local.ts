@@ -18,7 +18,7 @@
 //
 // 守ること:
 //   - ページ間隔は 60 秒以上（suumo.jp 相手は CRAWL.floorIntervalMs 未満にできない。偽サーバ相手だけ短縮可）
-//   - 403 / 429 / 503 / captcha 等を受けたら即打ち切り → Worker が Mac 側の取得元を 72 時間クールダウンにする
+//   - 403 / 429 / 503 / captcha 等を受けたら即打ち切り → Worker が、その種類の Mac 側の取得元だけを 72 時間クールダウンにする（他の種類は止めない）
 //   - 多重起動しない（ロックファイル。中古と新築で**同じ**ロックを使う = 同時に SUUMO を叩かない）。
 //     別の実行が持っていたら、終わるまで最大 CRAWL.localLockWaitMs 待ってから取る（launchd が両方を同時に起こしても順番に走る）
 //   - 1 回の実行は最大 CRAWL_KINDS[kind].localMaxPagesPerRun ページ・localMaxRunMs まで
@@ -167,7 +167,7 @@ async function main(): Promise<number> {
       status = r.status ?? "error";
       if (r.status === "blocked") {
         detail = outcomeMessage(outcome);
-        log(`⚠️ SUUMO に止められた（${detail}）。打ち切り。Mac 側は 72 時間クールダウン`);
+        log(`⚠️ SUUMO に止められた（${detail}）。打ち切り。この種類の Mac 側は 72 時間クールダウン`);
         return 2;
       }
       if (r.status !== "running") {

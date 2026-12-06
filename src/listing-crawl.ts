@@ -90,8 +90,8 @@ export function listingsEnabled(env: Pick<Env, "LISTINGS_ENABLED">): boolean {
 
 /** Mac 側の取得の状態（クールダウン・最終取得時刻）の置き場（中古）。Worker cron の状態（SUUMO_SOURCE_ID）とは別 */
 export const LOCAL_STATE_KEY = localStateKey("chuko");
-/** Mac 側の全キー（中古・新築）。送信元が同じ Mac なので、クールダウンと間隔の起点はまとめて見る */
-const ALL_LOCAL_STATE_KEYS = (Object.keys(CRAWL_KINDS) as CrawlKind[]).map(localStateKey);
+/** Mac 側の全キー（全種類）。送信元が同じ Mac なので、取得間隔の起点（last_fetch_at）はまとめて見る。クールダウンは種類ごと（stateKey の行だけ） */
+export const ALL_LOCAL_STATE_KEYS = (Object.keys(CRAWL_KINDS) as CrawlKind[]).map(localStateKey);
 
 export interface CrawlDeps {
   fetch: (url: string, init: RequestInit) => Promise<Response>;
@@ -151,17 +151,17 @@ interface OpenedRun {
 }
 
 /**
- * 今日（date）の回を開く（無ければ回とカーソルを作る）。stateKey の取得元がクールダウン中・回が完了済み・
+ * 今日（date）の回を開く（無ければ回とカーソルを作る）。stateKey 自身の行がクールダウン中・回が完了済み・
  * 他が実行中なら running 以外を返す。running のときは lease を取った状態で返す（呼んだ側が releaseLease する）。
  */
-async function openRun(
+export async function openRun(
   db: D1Database,
   source: PagedSource<unknown>,
   stateKey: string,
   date: string,
   now: () => number,
   leaseMs: number,
-  /** クールダウンと最終取得時刻を一緒に見るキー（同じ送信元の別の種類。Mac なら ALL_LOCAL_STATE_KEYS） */
+  /** 最終取得時刻（取得間隔の起点）を一緒に見るキー（同じ送信元の別の種類。Mac なら ALL_LOCAL_STATE_KEYS）。クールダウンは stateKey 自身の行だけで判定する */
   sharedKeys: readonly string[] = [stateKey],
 ): Promise<OpenedRun> {
   const iso = (ms = now()) => new Date(ms).toISOString();
@@ -170,17 +170,19 @@ async function openRun(
   const keys = [...new Set([stateKey, ...sharedKeys])];
 
   await db.prepare("INSERT OR IGNORE INTO listing_crawl_state (source) VALUES (?)").bind(stateKey).run();
-  const state = await db
-    .prepare(
-      `SELECT MAX(last_fetch_at) AS last_fetch_at, MAX(cooldown_until) AS cooldown_until
-       FROM listing_crawl_state WHERE source IN (SELECT value FROM json_each(?))`,
-    )
+  // 取得間隔の起点は同じ Mac の全種類で揃える。クールダウンは種類ごと（他の種類が止められても止めない）
+  const fetched = await db
+    .prepare("SELECT MAX(last_fetch_at) AS last_fetch_at FROM listing_crawl_state WHERE source IN (SELECT value FROM json_each(?))")
     .bind(JSON.stringify(keys))
-    .first<{ last_fetch_at: string | null; cooldown_until: string | null }>();
-  const lastFetchAt = state?.last_fetch_at ?? null;
-  if (state?.cooldown_until && state.cooldown_until > iso()) {
-    console.log(`掲載クロール（${stateKey}）はクールダウン中（${state.cooldown_until} まで・${keys.join(", ")} のいずれか）`);
-    return { status: "cooldown", runId, lastFetchAt, detail: state.cooldown_until };
+    .first<{ last_fetch_at: string | null }>();
+  const own = await db
+    .prepare("SELECT cooldown_until FROM listing_crawl_state WHERE source = ?")
+    .bind(stateKey)
+    .first<{ cooldown_until: string | null }>();
+  const lastFetchAt = fetched?.last_fetch_at ?? null;
+  if (own?.cooldown_until && own.cooldown_until > iso()) {
+    console.log(`掲載クロール（${stateKey}）はクールダウン中（${own.cooldown_until} まで）`);
+    return { status: "cooldown", runId, lastFetchAt, detail: own.cooldown_until };
   }
 
   // 前日以前の走りかけの回は未完了として閉じる（掲載終了は付けない）
